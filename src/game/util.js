@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 export const rand = (a, b) => a + Math.random() * (b - a);
 export const randInt = (a, b) => Math.floor(rand(a, b + 1));
@@ -25,10 +26,69 @@ export const NIGHT_LIGHTS = {
   tail: new THREE.MeshBasicMaterial({ color: 0xd62828 }),
   lamp: new THREE.MeshBasicMaterial({ color: 0xffe2a8 }),
 };
+let nightLit = -1;
 export function setNightLights(n) {
+  if (Math.abs(n - nightLit) < 0.008) return;
+  nightLit = n;
   NIGHT_LIGHTS.head.color.setHex(0xfff1c8).multiplyScalar(1 + n * 5);
   NIGHT_LIGHTS.tail.color.setHex(0xd62828).multiplyScalar(1 + n * 4);
   NIGHT_LIGHTS.lamp.color.setHex(0xffe2a8).multiplyScalar(0.6 + n * 7);
+}
+
+// Collapse a model's static parts into one mesh per material. `skip` is a set of
+// subtrees that still animate (legs). Meshes with userData.keep stay separate.
+const _inv = new THREE.Matrix4(), _rel = new THREE.Matrix4();
+export function bakeStatic(root, { skip } = {}) {
+  const meshes = [];
+  const walk = obj => {
+    for (const c of obj.children) {
+      if (skip && skip.has(c)) continue;
+      if (c.isMesh && !c.userData.keep) meshes.push(c);
+      else walk(c);
+    }
+  };
+  walk(root);
+  if (!meshes.length) return root;
+  root.updateWorldMatrix(true, true);
+  _inv.copy(root.matrixWorld).invert();
+  const buckets = new Map();
+  for (const mesh of meshes) {
+    const g = mesh.geometry.clone();
+    g.applyMatrix4(_rel.copy(_inv).multiply(mesh.matrixWorld));
+    if (mesh.geometry !== unitBox) mesh.geometry.dispose();
+    let bucket = buckets.get(mesh.material);
+    if (!bucket) buckets.set(mesh.material, bucket = { geos: [], cast: false });
+    bucket.geos.push(g);
+    bucket.cast = bucket.cast || mesh.castShadow;
+    mesh.removeFromParent();
+  }
+  const prune = obj => {
+    for (const c of [...obj.children]) prune(c);
+    if (obj !== root && !obj.isMesh && obj.children.length === 0 && !(skip && skip.has(obj))) obj.removeFromParent();
+  };
+  prune(root);
+  for (const [material, { geos, cast }] of buckets) {
+    const merged = mergeGeometries(geos);
+    for (const g of geos) g.dispose();
+    if (!merged) continue;
+    const m = new THREE.Mesh(merged, material);
+    m.castShadow = cast;
+    m.matrixAutoUpdate = false;
+    root.add(m);
+  }
+  return root;
+}
+
+// Free a baked model. Shared materials (paint, glass, the unit box) stay; canvas signs and
+// one-off meshes marked userData.keep (police lights) are released with it.
+export function disposeModel(root) {
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    o.geometry?.dispose();
+    const m = o.material;
+    if (m?.map?.isCanvasTexture) { m.map.dispose(); m.dispose(); }
+    else if (o.userData.keep && m) m.dispose();
+  });
 }
 
 // Adds a box to `parent`. y is the bottom of the box, not its centre.

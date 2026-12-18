@@ -1,14 +1,13 @@
 // Cars drive the real street graph (respecting one-way streets); students walk the real footpaths.
 import { makeVehicle, makePerson } from './models.js';
-import { pick, rand, angleLerp } from './util.js';
-
-const MAX_CARS = 48;
-const MAX_PEDS = 50;
+import { pick, rand, angleLerp, clamp, disposeModel } from './util.js';
 
 export class Traffic {
-  constructor(scene, data) {
+  constructor(scene, data, quality = 'high') {
     this.scene = scene;
+    this.max = quality === 'low' ? 30 : 48;
     this.cars = [];
+    this.buckets = new Map();
     this.out = new Map();   // node key -> outgoing edges
     this.edges = [];
     this.majorEdges = [];
@@ -49,8 +48,9 @@ export class Traffic {
       this.place(car, true);
       this.scene.add(v.group);
       this.cars.push(car);
-      return;
+      return true;
     }
+    return false;
   }
 
   place(car, snap) {
@@ -79,13 +79,24 @@ export class Traffic {
   // Returns the car that hit the player this frame, if any. onHonk(car) is called when a car
   // brakes for the turkey.
   update(dt, player, onHonk, now) {
-    while (this.cars.length < MAX_CARS) this.spawn(player.x, player.z);
+    // A few cars per frame, so the street fills in without a hitch when the tab opens.
+    for (let n = 0, spawned = 0; this.cars.length < this.max && spawned < 4 && n < 8; n++) {
+      if (this.spawn(player.x, player.z)) spawned++;
+    }
     for (let i = this.cars.length - 1; i >= 0; i--) {
       const c = this.cars[i];
       if (Math.hypot(c.x - player.x, c.z - player.z) > 190) {
         this.scene.remove(c.group);
+        disposeModel(c.group);
         this.cars.splice(i, 1);
       }
+    }
+    for (const arr of this.buckets.values()) arr.length = 0;
+    for (const c of this.cars) {
+      const k = Math.floor(c.x / 24) * 4096 + Math.floor(c.z / 24);
+      let arr = this.buckets.get(k);
+      if (!arr) this.buckets.set(k, arr = []);
+      arr.push(c);
     }
     let hit = null;
     for (const c of this.cars) {
@@ -98,14 +109,19 @@ export class Traffic {
         want = Math.min(want, Math.max(0, along - c.length / 2 - 2.5) * 1.3);
         if (now - c.honkAt > 2.5 && along < 12) { c.honkAt = now; onHonk(c); }
       }
-      // keep a gap to the car ahead
-      for (const o of this.cars) {
-        if (o === c) continue;
-        const ox = o.x - c.x, oz = o.z - c.z;
-        if (Math.abs(ox) > 25 || Math.abs(oz) > 25) continue;
-        const a = ox * c.dirx + oz * c.dirz, l = ox * rx + oz * rz;
-        if (a > 0 && a < 22 && Math.abs(l) < 1.8 && o.dirx * c.dirx + o.dirz * c.dirz > 0.3) {
-          want = Math.min(want, Math.max(0, a - (c.length + o.length) / 2 - 2) * 1.5);
+      // keep a gap to the car ahead (only cars in neighbouring cells)
+      const i0 = Math.floor(c.x / 24), j0 = Math.floor(c.z / 24);
+      for (let i = i0 - 1; i <= i0 + 1; i++) for (let j = j0 - 1; j <= j0 + 1; j++) {
+        const near = this.buckets.get(i * 4096 + j);
+        if (!near) continue;
+        for (const o of near) {
+          if (o === c) continue;
+          const ox = o.x - c.x, oz = o.z - c.z;
+          if (Math.abs(ox) > 25 || Math.abs(oz) > 25) continue;
+          const a = ox * c.dirx + oz * c.dirz, l = ox * rx + oz * rz;
+          if (a > 0 && a < 22 && Math.abs(l) < 1.8 && o.dirx * c.dirx + o.dirz * c.dirz > 0.3) {
+            want = Math.min(want, Math.max(0, a - (c.length + o.length) / 2 - 2) * 1.5);
+          }
         }
       }
       c.speed += Math.max(-12 * dt, Math.min(4 * dt, want - c.speed));
@@ -132,9 +148,10 @@ const SCARED = ['AAAAH!', 'IT BIT ME!', 'MY SANDWICH!', 'RUN!!', 'NOT AGAIN!', '
 // Pedestrians walk the real footpaths until a turkey ruins their day.
 // modes: walk -> (bitten) down -> flee -> idle; walk -> (panic) flee
 export class Pedestrians {
-  constructor(scene, data, world) {
+  constructor(scene, data, world, quality = 'high') {
     this.scene = scene;
     this.world = world;
+    this.scratch = { x: 0, z: 0 };
     this.paths = data.paths.map(p => {
       const segs = [];
       let total = 0;
@@ -147,18 +164,20 @@ export class Pedestrians {
       return { segs, total };
     }).filter(p => p.total > 25);
     this.peds = [];
-    this.max = 60;
+    this.max = quality === 'low' ? 36 : 60;
   }
 
   pointAt(path, s) {
-    for (const g of path.segs) {
-      if (s <= g.s0 + g.len) {
-        const t = (s - g.s0) / (g.len || 1);
-        return [g.ax + (g.bx - g.ax) * t, g.az + (g.bz - g.az) * t, g.bx - g.ax, g.bz - g.az];
-      }
+    const segs = path.segs;
+    let lo = 0, hi = segs.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (s > segs[mid].s0 + segs[mid].len) lo = mid + 1;
+      else hi = mid;
     }
-    const g = path.segs[path.segs.length - 1];
-    return [g.bx, g.bz, g.bx - g.ax, g.bz - g.az];
+    const g = segs[lo];
+    const t = g.len ? clamp((s - g.s0) / g.len, 0, 1) : 0;
+    return [g.ax + (g.bx - g.ax) * t, g.az + (g.bz - g.az) * t, g.bx - g.ax, g.bz - g.az];
   }
 
   spawnNear(px, pz, minD = 30, maxD = 150) {
@@ -202,7 +221,7 @@ export class Pedestrians {
     for (let i = this.peds.length - 1; i >= 0; i--) {
       const p = this.peds[i];
       const dist = Math.hypot(p.x - player.x, p.z - player.z);
-      if (dist > 190) { this.scene.remove(p.group); this.peds.splice(i, 1); continue; }
+      if (dist > 190) { this.scene.remove(p.group); disposeModel(p.group); this.peds.splice(i, 1); continue; }
       let moveSpeed = 0;
       if (p.mode === 'walk') {
         const stopped = dist < 2.2;
@@ -227,7 +246,8 @@ export class Pedestrians {
         // run away from the turkey (or wherever the chaos happened)
         const fx = p.x - (dist < 25 ? player.x : p.fromX), fz = p.z - (dist < 25 ? player.z : p.fromZ);
         const fl = Math.hypot(fx, fz) || 1;
-        const pos = { x: p.x + (fx / fl) * 5.5 * dt, z: p.z + (fz / fl) * 5.5 * dt };
+        const pos = this.scratch;
+        pos.x = p.x + (fx / fl) * 5.5 * dt; pos.z = p.z + (fz / fl) * 5.5 * dt;
         this.world.resolve(pos, 0.35);
         if (this.world.isWater(pos.x, pos.z)) { pos.x = p.x; pos.z = p.z; }
         p.x = pos.x; p.z = pos.z;
@@ -239,7 +259,7 @@ export class Pedestrians {
       }
       p.group.position.set(p.x, p.fall * 0.25, p.z);
       p.group.rotation.x = -p.fall * Math.PI / 2;
-      p.animate(dt, moveSpeed);
+      if (dist < 80) p.animate(dt, moveSpeed);
     }
   }
 }
@@ -251,11 +271,12 @@ export class Police {
     this.world = world;
     this.officers = [];
     this.cruisers = [];
+    this.scratch = { x: 0, z: 0 };
   }
 
   clear() {
-    for (const o of this.officers) this.scene.remove(o.group);
-    for (const c of this.cruisers) this.scene.remove(c.group);
+    for (const o of this.officers) { this.scene.remove(o.group); disposeModel(o.group); }
+    for (const c of this.cruisers) { this.scene.remove(c.group); disposeModel(c.group); }
     this.officers = []; this.cruisers = [];
   }
 
@@ -290,8 +311,8 @@ export class Police {
     }
     // Officers give up and leave once the heat is gone
     if (stars === 0) this.clear();
-    while (this.officers.length > wantOfficers + 2) this.scene.remove(this.officers.shift().group);
-    while (this.cruisers.length > wantCruisers) this.scene.remove(this.cruisers.shift().group);
+    while (this.officers.length > wantOfficers + 2) { const o = this.officers.shift(); this.scene.remove(o.group); disposeModel(o.group); }
+    while (this.cruisers.length > wantCruisers) { const c = this.cruisers.shift(); this.scene.remove(c.group); disposeModel(c.group); }
 
     let result = null;
     const runSpeed = 7.5 + stars * 0.9;
@@ -302,7 +323,8 @@ export class Police {
         o.fall = Math.min(1, o.fall + dt * 8);
       } else {
         o.fall = Math.max(0, o.fall - dt * 4);
-        const pos = { x: o.x + (dx / (d || 1)) * runSpeed * dt, z: o.z + (dz / (d || 1)) * runSpeed * dt };
+        const pos = this.scratch;
+        pos.x = o.x + (dx / (d || 1)) * runSpeed * dt; pos.z = o.z + (dz / (d || 1)) * runSpeed * dt;
         this.world.resolve(pos, 0.35);
         o.x = pos.x; o.z = pos.z;
         o.group.rotation.y = angleLerp(o.group.rotation.y, Math.atan2(-dx, -dz), Math.min(1, dt * 10));
@@ -319,7 +341,8 @@ export class Police {
       if (c.stuck > 0) { c.stuck -= dt; c.speed = -6; c.yaw += 1.5 * dt; }
       else { c.yaw += Math.max(-2.4 * dt, Math.min(2.4 * dt, turn)); c.speed = Math.min(c.speed + 14 * dt, 15 + stars * 1.5); }
       const fx = -Math.sin(c.yaw), fz = -Math.cos(c.yaw);
-      const pos = { x: c.x + fx * c.speed * dt, z: c.z + fz * c.speed * dt };
+      const pos = this.scratch;
+      pos.x = c.x + fx * c.speed * dt; pos.z = c.z + fz * c.speed * dt;
       const hitWall = this.world.resolve(pos, 1.6);
       if (hitWall && c.stuck <= 0 && Math.hypot(pos.x - c.x, pos.z - c.z) < c.speed * dt * 0.3) c.stuck = 0.8;
       c.x = pos.x; c.z = pos.z;

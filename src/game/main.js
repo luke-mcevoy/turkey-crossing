@@ -4,7 +4,7 @@ import { LANDMARKS, buildLandmarks, buildAreas } from './landmarks.js';
 import { Traffic, Pedestrians, Police } from './traffic.js';
 import { makeTurkey, makeCorn, makeFood, FOODS, makeRampageToken, makeCrown } from './models.js';
 import { sfx, gobble, muted, setMuted, setSiren } from './audio.js';
-import { box, clamp, angleLerp, rand, pick, setNightLights } from './util.js';
+import { box, clamp, angleLerp, rand, pick, setNightLights, unitBox, mat, disposeModel } from './util.js';
 import { createGraphics } from './graphics.js';
 
 const $ = id => document.getElementById(id);
@@ -48,11 +48,11 @@ resize();
 // ---------- load the world ----------
 await Promise.race([document.fonts.load('16px "Press Start 2P"'), new Promise(r => setTimeout(r, 2500))]).catch(() => {});
 const data = await (await fetch('data/harvard.json')).json();
-const world = buildWorld(scene, data);
+const world = buildWorld(scene, data, quality);
 const marks = buildLandmarks(scene, world);
 const areaAt = buildAreas(data);
-const traffic = new Traffic(scene, data);
-const peds = new Pedestrians(scene, data, world);
+const traffic = new Traffic(scene, data, quality);
+const peds = new Pedestrians(scene, data, world, quality);
 const police = new Police(scene, world);
 const minimap = renderMinimap(data);
 
@@ -67,6 +67,9 @@ const P = { x: SPAWN.x, z: SPAWN.z, y: 0, vx: 0, vz: 0, vy: 0, yaw: Math.PI / 2,
 const at = params.get('at');
 if (at) { const [x, z] = at.split(',').map(Number); if (Number.isFinite(x) && Number.isFinite(z)) Object.assign(P, { x, z }); }
 const returned = !!sessionStorage.getItem('tc-return');
+let resume = null;
+try { resume = JSON.parse(sessionStorage.getItem('tc-resume') || 'null'); } catch { /* ignore bad snapshot */ }
+if (resume) sessionStorage.removeItem('tc-resume');
 if (returned) {
   sessionStorage.removeItem('tc-return');
   Object.assign(P, { x: ARCADE_SPOT.x + 1.5, z: ARCADE_SPOT.z, yaw: -Math.PI / 2 });
@@ -98,10 +101,34 @@ for (let tries = 0; corn.length < 60 && tries < 4000; tries++) {
   scene.add(m);
   corn.push({ x: jx, z: jz, m });
 }
+function randomCornSpot() {
+  for (let tries = 0; tries < 40; tries++) {
+    const path = pick(data.paths);
+    if (!path.p.length) continue;
+    const [x, z] = pick(path.p);
+    const jx = x + rand(-1, 1), jz = z + rand(-1, 1);
+    if ((jx - P.x) ** 2 + (jz - P.z) ** 2 < 625) continue;
+    if (Math.hypot(jx, jz) > 420 || world.insideBuilding(jx, jz) || world.isWater(jx, jz)) continue;
+    if (corn.some(c => !c.hidden && (c.x - jx) ** 2 + (c.z - jz) ** 2 < 324)) continue;
+    return [jx, jz];
+  }
+  return null;
+}
+function hideCorn(c) {
+  c.hidden = true;
+  c.m.visible = false;
+  c.respawnAt = time + rand(16, 34);
+}
+function showCorn(c, x, z) {
+  c.hidden = false;
+  c.x = x; c.z = z;
+  c.m.visible = true;
+  c.m.position.set(x, 0.2, z);
+}
 
 const foods = [];
 function dropFood(x, z) {
-  if (foods.length > 30) scene.remove(foods.shift().group);
+  if (foods.length > 30) { const old = foods.shift(); scene.remove(old.group); disposeModel(old.group); }
   const f = makeFood(pick(FOODS));
   f.x = x; f.z = z; f.y = 1.2; f.vy = 5; f.vx = rand(-2, 2); f.vz = rand(-2, 2); f.age = 0;
   f.group.position.set(x, f.y, z);
@@ -456,9 +483,25 @@ function busted() {
 
 // ---------- particles ----------
 const particles = [];
+const particlePool = [];
 function burst(x, y, z, n, colors, speed = 4, size = 0.18) {
+  const h = size * 0.4, d = size * 1.5;
   for (let k = 0; k < n; k++) {
-    const m = box(scene, size, size * 0.4, size * 1.5, pick(colors), x, y, z, false);
+    while (particles.length > 96) {
+      const old = particles.shift();
+      scene.remove(old.m);
+      particlePool.push(old.m);
+    }
+    const color = pick(colors);
+    let m = particlePool.pop();
+    if (!m) {
+      m = new THREE.Mesh(unitBox, mat(color));
+      m.castShadow = false;
+    } else m.material = mat(color);
+    m.scale.set(size, h, d);
+    m.position.set(x, y + h / 2, z);
+    m.rotation.set(0, 0, 0);
+    scene.add(m);
     const a = rand(0, Math.PI * 2), s = rand(0.3, 1) * speed;
     particles.push({ m, vx: Math.cos(a) * s, vy: rand(2, 6), vz: Math.sin(a) * s, life: rand(0.7, 1.5), spin: rand(-10, 10) });
   }
@@ -515,6 +558,22 @@ function start() {
   started = true;
   $('title').classList.add('hidden');
   gobble();
+  if (resume && Number.isFinite(resume.x) && Number.isFinite(resume.z)) {
+    Object.assign(P, {
+      x: resume.x, z: resume.z,
+      yaw: resume.yaw ?? P.yaw, pitch: resume.pitch || 0,
+      hp: resume.hp ?? 3, energy: resume.energy ?? 100,
+    });
+    chaos = resume.chaos || 0;
+    heat = resume.heat || 0;
+    stars = starsFor(heat);
+    if (resume.view === 'fp' || resume.view === 'top') view = resume.view;
+    if (Number.isFinite(resume.zoom)) zoom = clamp(resume.zoom, 14, 110);
+    hud();
+    paused = false;
+    toast(quality === 'high' ? 'HIGH QUALITY' : 'LOW QUALITY');
+    return;
+  }
   if (returned) { paused = false; return; }
   if (!store.get('tc-met-prof2', false)) { store.set('tc-met-prof2', true); say(PROF_INTRO); }
   else say(['PROF. GOBBLEWORTH: Back for more? Go cause some CHAOS. (F to bite, SPACE to fly, TAB for the Landmarkdex.)']);
@@ -524,6 +583,17 @@ addEventListener('keydown', e => {
   if (['Tab', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
   if (!started) { if ($('start-msg').dataset.ready) start(); return; }
   if (e.code === 'KeyM') return toggleMute();
+  if (e.code === 'KeyG') {
+    try {
+      sessionStorage.setItem('tc-resume', JSON.stringify({
+        x: P.x, z: P.z, yaw: P.yaw, pitch: P.pitch, hp: P.hp, energy: P.energy,
+        chaos, heat, view, zoom,
+      }));
+    } catch { /* storage unavailable */ }
+    store.set('tc-quality', quality === 'high' ? 'low' : 'high');
+    location.reload();
+    return;
+  }
   if (dialog.open) { if (!e.repeat && ['Space', 'Enter', 'KeyE', 'KeyF'].includes(e.code)) advance(); return; }
   if (e.code === 'Tab' || e.code === 'KeyL') { dexOpen() ? closeDex() : openDex(); return; }
   if (dexOpen()) { if (e.code === 'Escape') closeDex(); return; }
@@ -537,7 +607,6 @@ addEventListener('keydown', e => {
     gfx.setTime(next);
     toast(`☀ ${gfx.clockText()}`);
   }
-  if (e.code === 'KeyG') { store.set('tc-quality', quality === 'high' ? 'low' : 'high'); location.reload(); }
   if (e.code === 'KeyE' || e.code === 'Enter') interact();
   if (e.code === 'Space') { jumpHeld = true; jumpPress(); }
   if (e.code === 'KeyF' || e.code === 'KeyJ') peck();
@@ -650,6 +719,7 @@ function updateArea(dt) {
 
 // ---------- player update ----------
 let lastWaterWarn = 0;
+const movePos = { x: 0, z: 0 };
 function updatePlayer(dt) {
   let ix = 0, iz = 0;
   if (keys.has('KeyW') || keys.has('ArrowUp')) iz -= 1;
@@ -681,7 +751,8 @@ function updatePlayer(dt) {
   P.vy -= GRAVITY * dt;
   if (jumpHeld && P.vy < -2.5 && !P.diving) P.vy = -2.5;
   const ox = P.x, oz = P.z;
-  const pos = { x: P.x + P.vx * dt, z: P.z + P.vz * dt };
+  movePos.x = P.x + P.vx * dt; movePos.z = P.z + P.vz * dt;
+  const pos = movePos;
   world.resolve(pos, 0.5, P.y);
   for (const p of peds.peds) {
     if (P.y > 1.5 || p.mode === 'down') continue;
@@ -724,8 +795,8 @@ function updatePlayer(dt) {
   // corn
   for (let i = corn.length - 1; i >= 0; i--) {
     const c = corn[i];
-    if (Math.hypot(c.x - P.x, c.z - P.z) < 1.6 && P.y < 1.5) {
-      scene.remove(c.m); corn.splice(i, 1);
+    if (!c.hidden && (c.x - P.x) ** 2 + (c.z - P.z) ** 2 < 2.56 && P.y < 1.5) {
+      hideCorn(c);
       cornTotal++; store.set('tc-corn-total', cornTotal);
       sfx.corn();
       addChaos(25, 'CORN', c.x, 1.5, c.z, { combo: false });
@@ -739,12 +810,12 @@ function updatePlayer(dt) {
     f.group.position.set(f.x, f.y + Math.sin(time * 4 + i) * 0.08, f.z);
     f.group.rotation.y += dt * 2;
     if (f.age > 0.5 && Math.hypot(f.x - P.x, f.z - P.z) < 1.7 && P.y < 1.8) {
-      scene.remove(f.group); foods.splice(i, 1);
+      scene.remove(f.group); disposeModel(f.group); foods.splice(i, 1);
       sfx.corn();
       if (P.hp < 3) P.hp++;
       if (f.kind === 'coffee') { sugar = 6; toast('☕ CAFFEINE RUSH!'); }
       addChaos(60, `STOLE A ${f.kind.toUpperCase()}!`, f.x, 1.5, f.z, { combo: false });
-    } else if (f.age > 40) { scene.remove(f.group); foods.splice(i, 1); }
+    } else if (f.age > 40) { scene.remove(f.group); disposeModel(f.group); foods.splice(i, 1); }
   }
   // rampage tokens
   for (const t of tokens) {
@@ -787,6 +858,9 @@ function updateCrime(dt) {
 // ---------- camera ----------
 const camPos = new THREE.Vector3(P.x, 40, P.z + 20);
 const look = new THREE.Vector3(P.x, 0, P.z);
+const camAim = new THREE.Vector3();
+const lookAim = new THREE.Vector3();
+let lastFov = -1, lastNear = -1;
 function updateCamera(dt) {
   const fp = view === 'fp';
   turkey.root.visible = !fp && (P.invuln <= 0 || Math.floor(time * 12) % 2 === 0);
@@ -805,14 +879,17 @@ function updateCamera(dt) {
     const h = zoom + Math.max(0, P.y) * 0.9;
     const lead = 0.45;
     const tx = P.x + P.vx * lead, tz = P.z + P.vz * lead;
-    camPos.lerp(new THREE.Vector3(tx, P.y + h, tz + h * 0.45), Math.min(1, dt * 4));
+    camPos.lerp(camAim.set(tx, P.y + h, tz + h * 0.45), Math.min(1, dt * 4));
     // cutaway: slice off rooftops that would sit between the camera and the turkey
     camera.near = h * 0.55;
-    look.lerp(new THREE.Vector3(tx, P.y * 0.8, tz), Math.min(1, dt * 6));
+    look.lerp(lookAim.set(tx, P.y * 0.8, tz), Math.min(1, dt * 6));
     camera.position.set(camPos.x + sx, camPos.y + sy, camPos.z);
     camera.lookAt(look.x + sx * 0.5, look.y, look.z);
   }
-  camera.updateProjectionMatrix();
+  if (Math.abs(camera.fov - lastFov) > 0.04 || Math.abs(camera.near - lastNear) > 0.08) {
+    lastFov = camera.fov; lastNear = camera.near;
+    camera.updateProjectionMatrix();
+  }
   turkey.root.position.set(P.x, P.y, P.z);
   turkey.root.rotation.y = P.yaw;
   turkey.root.rotation.x = P.tumble > 0 ? time * 14 : 0;
@@ -887,7 +964,21 @@ function frame() {
     peds.update(dt, P, () => {});
   }
   updateArea(dt);
-  for (const c of corn) { c.m.rotation.y += dt * 2; c.m.position.y = 0.2 + Math.sin(time * 3 + c.x) * 0.15; }
+  for (const c of corn) {
+    if (c.hidden) {
+      if (time >= c.respawnAt) {
+        const spot = randomCornSpot();
+        if (spot) showCorn(c, spot[0], spot[1]);
+        else c.respawnAt = time + 2;
+      }
+      continue;
+    }
+    const dx = c.x - P.x, dz = c.z - P.z;
+    if (dx * dx + dz * dz > 6400) { c.m.visible = false; continue; }
+    c.m.visible = true;
+    c.m.rotation.y += dt * 2;
+    c.m.position.y = 0.2 + Math.sin(time * 3 + c.x) * 0.15;
+  }
   for (const s of marks.shells) s.position.y = 0.1 + Math.sin(time * 1.5 + s.position.x) * 0.05;
   prof.animate(dt, 0);
   for (let i = particles.length - 1; i >= 0; i--) {
@@ -898,7 +989,7 @@ function frame() {
     p.m.position.x += p.vx * dt; p.m.position.y = Math.max(0.05, p.m.position.y + p.vy * dt); p.m.position.z += p.vz * dt;
     p.m.rotation.x += p.spin * dt; p.m.rotation.z += p.spin * 0.6 * dt;
     p.m.scale.multiplyScalar(p.life < 0.3 ? 0.92 : 1);
-    if (p.life <= 0) { scene.remove(p.m); particles.splice(i, 1); }
+    if (p.life <= 0) { scene.remove(p.m); particlePool.push(p.m); particles.splice(i, 1); }
   }
   for (let i = rings.length - 1; i >= 0; i--) {
     const r = rings[i];
@@ -909,7 +1000,7 @@ function frame() {
     if (k >= 1) { scene.remove(r.m); r.m.geometry.dispose(); r.m.material.dispose(); rings.splice(i, 1); }
   }
   updateCamera(rawDt);
-  gfx.update(dt, focus.set(P.x, P.y, P.z));
+  gfx.update(dt, focus.set(P.x, P.y, P.z), zoom);
   world.update(dt, time, gfx.state.night, P);
   setNightLights(gfx.state.night);
   updateFloaters(rawDt);
@@ -919,7 +1010,7 @@ function frame() {
   requestAnimationFrame(frame);
 }
 
-if (params.has('debug')) window.__tc = { P, traffic, peds, police, world, addHeat, addChaos };
+if (params.has('debug')) window.__tc = { P, traffic, peds, police, world, addHeat, addChaos, gfx, corn };
 $('start-msg').textContent = isTouch ? '▶ TAP TO START' : '▶ PRESS ANY KEY OR CLICK';
 $('start-msg').dataset.ready = '1';
 frame();

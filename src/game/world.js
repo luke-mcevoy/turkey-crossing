@@ -82,10 +82,11 @@ function flatMesh(geo, params, layer = 0) {
     polygonOffset: layer > 0, polygonOffsetFactor: -layer, polygonOffsetUnits: -layer * 2 });
   const m = new THREE.Mesh(geo, material);
   m.receiveShadow = true;
+  m.matrixAutoUpdate = false;
   return m;
 }
 
-export function buildWorld(scene, data) {
+export function buildWorld(scene, data, quality = 'high') {
   const collide = new Grid(16);   // building edges and tree trunks
   const roadGrid = new Grid(24);  // road segments (for bridges and street names)
   const buildings = [];
@@ -171,6 +172,7 @@ export function buildWorld(scene, data) {
     emissive: 0xffffff, emissiveIntensity: 0, normalScale: new THREE.Vector2(0.8, 0.8) });
   const bMesh = new THREE.Mesh(mergeGeometries(geos), facadeMat);
   bMesh.castShadow = bMesh.receiveShadow = true;
+  bMesh.matrixAutoUpdate = false;
   scene.add(bMesh);
 
   const insideBuilding = (x, z) => {
@@ -265,7 +267,9 @@ export function buildWorld(scene, data) {
     crown.setColorAt(i, new THREE.Color(pick(FOLIAGE)).offsetHSL(0, 0, rand(-0.05, 0.05)));
     collide.add({ circle: true, x: t.x, z: t.z, r: 0.35 * s, h: 2.5 * s }, t.x - 1, t.z - 1, t.x + 1, t.z + 1);
   });
-  for (const m of [trunk, crown]) { m.castShadow = true; m.receiveShadow = true; scene.add(m); }
+  for (const m of [trunk, crown]) {
+    m.castShadow = true; m.receiveShadow = true; m.matrixAutoUpdate = false; scene.add(m);
+  }
 
   // ---------- streetlights (Cambridge's black acorn-style lamps) ----------
   const lamps = [];
@@ -296,10 +300,11 @@ export function buildWorld(scene, data) {
     collide.add({ circle: true, x: l.x, z: l.z, r: 0.15, h: 4.5 }, l.x - 1, l.z - 1, l.x + 1, l.z + 1);
   });
   poleMesh.castShadow = true;
+  for (const m of [poleMesh, headMesh, poolMesh]) m.matrixAutoUpdate = false;
   scene.add(poleMesh, headMesh, poolMesh);
 
   // ---------- falling leaves around the camera ----------
-  const LEAVES = 260;
+  const LEAVES = quality === 'low' ? 90 : 180;
   const leafMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.22, 0.16),
     new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 0.8 }), LEAVES);
   const leaves = [];
@@ -308,6 +313,7 @@ export function buildWorld(scene, data) {
     leafMesh.setColorAt(i, new THREE.Color(pick([0xd9822b, 0xc2452d, 0xe0b23a, 0xb8541f, 0x8fb03a])));
   }
   leafMesh.frustumCulled = false;
+  leafMesh.matrixAutoUpdate = false;
   scene.add(leafMesh);
   const e = new THREE.Euler();
 
