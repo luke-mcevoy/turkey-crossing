@@ -20,9 +20,13 @@ function makeSky() {
 export function createGraphics(canvas, scene, camera, quality = 'high') {
   const high = quality === 'high';
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, stencil: false, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, high ? 1.5 : 1.1));
+  const dprCap = Math.min(devicePixelRatio || 1, high ? 1.5 : 1);
+  const dprFloor = high ? 0.75 : 0.6;
+  let dpr = dprCap;
+  renderer.setPixelRatio(dpr);
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  // Soft shadows on high; plain PCF on low (fewer taps per pixel).
+  renderer.shadowMap.type = high ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
   renderer.toneMapping = THREE.NoToneMapping; // done in post
 
   // ---------- sky, sun, moon, stars ----------
@@ -37,8 +41,8 @@ export function createGraphics(canvas, scene, camera, quality = 'high') {
   const hemi = new THREE.HemisphereLight(0xdfe9ff, 0x7a6a58, 1);
   const sun = new THREE.DirectionalLight(0xffffff, 3);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(high ? 4096 : 1536, high ? 4096 : 1536);
-  Object.assign(sun.shadow.camera, { left: -70, right: 70, top: 70, bottom: -70, near: 1, far: 400 });
+  sun.shadow.mapSize.set(high ? 2048 : 1024, high ? 2048 : 1024);
+  Object.assign(sun.shadow.camera, { left: -48, right: 48, top: 48, bottom: -48, near: 10, far: 280 });
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.04;
   const moon = new THREE.DirectionalLight(0x8fa8ff, 0);
@@ -119,23 +123,60 @@ export function createGraphics(canvas, scene, camera, quality = 'high') {
   }
   setTime(state.tod);
 
+  // Shadow frustum tracks the camera zoom so nearby shadows stay sharp without
+  // rasterising a 4k map over the whole neighbourhood.
+  const shadowCam = sun.shadow.camera;
+  let shadowSpan = 48;
+  const moonAim = new THREE.Vector3();
+  let viewW = 1, viewH = 1;
+  function applySize() {
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(viewW, viewH, false);
+    composer.setSize(viewW, viewH, false);
+  }
+  // Drop resolution when frames stay slow, and climb back when they recover.
+  let frameAcc = 0, frameN = 0, dprLock = 4;
+
   return {
     renderer, state, quality,
+    get pixelRatio() { return dpr; },
     setTime,
     // Time of day stays put (always daytime); the T key picks a preset.
-    update(dt, focus) {
+    update(dt, focus, zoom = 34) {
+      const span = clamp((zoom || 34) * 1.55 + 6, high ? 42 : 32, high ? 96 : 64);
+      if (Math.abs(span - shadowSpan) > 4) {
+        shadowSpan = span;
+        shadowCam.left = -span; shadowCam.right = span; shadowCam.top = span; shadowCam.bottom = -span;
+        shadowCam.updateProjectionMatrix();
+      }
       sun.position.copy(focus).addScaledVector(state.sunDir, 160);
       sun.target.position.copy(focus);
       sky.position.copy(camera.position);
       stars.position.copy(camera.position);
-      moonDisc.position.copy(camera.position).add(moon.position.clone().normalize().multiplyScalar(850));
+      moonDisc.position.copy(camera.position).add(moonAim.copy(moon.position).normalize().multiplyScalar(850));
       moonDisc.lookAt(camera.position);
     },
     resize(w, h) {
-      renderer.setSize(w, h, false);
-      composer.setSize(w, h);
+      viewW = w; viewH = h;
+      applySize();
     },
-    render(dt) { composer.render(dt); },
+    render(dt) {
+      composer.render(dt);
+      dprLock -= dt;
+      if (dprLock > 0) return;
+      frameAcc += dt; frameN++;
+      if (frameN < 45) return;
+      const avg = frameAcc / frameN;
+      frameAcc = 0; frameN = 0;
+      let next = dpr;
+      if (avg > 0.0215) next = Math.max(dprFloor, Math.round((dpr - 0.25) * 20) / 20);
+      else if (avg < 0.0175) next = Math.min(dprCap, Math.round((dpr + 0.15) * 20) / 20);
+      if (Math.abs(next - dpr) >= 0.05) {
+        dpr = next;
+        applySize();
+        dprLock = 2.5;
+      }
+    },
     clockText() {
       const h = Math.floor(state.tod), m = Math.floor((state.tod - h) * 60);
       return `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;

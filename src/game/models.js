@@ -1,6 +1,6 @@
 // Blocky models, all in metres. Every model faces -z ("forward") unless noted.
 import * as THREE from 'three';
-import { box, pick, sign, paint, glass, NIGHT_LIGHTS } from './util.js';
+import { box, pick, sign, paint, glass, NIGHT_LIGHTS, bakeStatic } from './util.js';
 
 const SKIN = [0xf0c8a0, 0xc68b59, 0x8d5524, 0xe0ac69, 0xffdbac];
 const SHIRTS = [0xa51c30, 0xa51c30, 0x1f4e8c, 0x2e7d4f, 0xf1c40f, 0x7f8c8d, 0x222222, 0xecf0f1, 0x8e44ad, 0xd35400];
@@ -82,7 +82,7 @@ export function makeVehicle(kind) {
     const mbta = kind === 'bus';
     L = 12; W = 2.6; name = mbta ? 'an MBTA BUS' : 'a HARVARD SHUTTLE';
     box(g, W, 2.7, L, paint(mbta ? 0xd9d9d9 : 0xa51c30), 0, 0.35, 0);
-    box(g, W + 0.04, 0.9, L - 1.2, glass(), 0, 1.7, 0.3);
+    box(g, W + 0.04, 0.9, L - 1.2, glass(), 0, 1.7, 0.3, false);
     box(g, 0.5, 0.25, 0.05, NIGHT_LIGHTS.head, -0.8, 0.7, -L / 2, false);
     box(g, 0.5, 0.25, 0.05, NIGHT_LIGHTS.head, 0.8, 0.7, -L / 2, false);
     box(g, W + 0.04, 0.25, L + 0.02, mbta ? 0xf2c500 : 0xffffff, 0, 1.2, 0);
@@ -97,7 +97,7 @@ export function makeVehicle(kind) {
     L = 7; W = 2.4; name = 'a BOX TRUCK';
     const c = pick([0x6b4226, 0x2c3e50, 0xc0392b, 0xecf0f1]);
     box(g, W, 2.2, 2, paint(c), 0, 0.4, -2.4);
-    box(g, W + 0.02, 0.8, 0.05, glass(), 0, 1.5, -3.42);
+    box(g, W + 0.02, 0.8, 0.05, glass(), 0, 1.5, -3.42, false);
     box(g, 0.4, 0.22, 0.05, NIGHT_LIGHTS.head, -0.8, 0.8, -3.42, false);
     box(g, 0.4, 0.22, 0.05, NIGHT_LIGHTS.head, 0.8, 0.8, -3.42, false);
     box(g, W, 3, 4.8, 0xf2f2f2, 0, 0.4, 0.9);
@@ -107,7 +107,7 @@ export function makeVehicle(kind) {
     box(g, W, 0.8, L, paint(0xf2f2f2), 0, 0.35, 0);
     box(g, W + 0.02, 0.22, L + 0.02, paint(0xa51c30), 0, 0.62, 0);
     box(g, W - 0.15, 0.62, 2.5, paint(0xf2f2f2), 0, 1.15, 0.3);
-    box(g, W - 0.1, 0.42, 2.4, glass(), 0, 1.22, 0.3);
+    box(g, W - 0.1, 0.42, 2.4, glass(), 0, 1.22, 0.3, false);
     box(g, 0.4, 0.2, 0.05, NIGHT_LIGHTS.head, -0.6, 0.8, -L / 2, false);
     box(g, 0.4, 0.2, 0.05, NIGHT_LIGHTS.head, 0.6, 0.8, -L / 2, false);
     const red = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.22, 0.34), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff2020).multiplyScalar(4) }));
@@ -122,7 +122,7 @@ export function makeVehicle(kind) {
     const c = taxi ? 0xf5c518 : pick([0xe74c3c, 0x3498db, 0x2ecc71, 0xf39c12, 0x9b59b6, 0xecf0f1, 0x34495e, 0x1abc9c, 0x7f8c8d, 0x222222]);
     box(g, W, 0.8, L, paint(c), 0, 0.35, 0);
     box(g, W - 0.15, 0.65, 2.4, paint(c), 0, 1.15, 0.25);
-    box(g, W - 0.1, 0.45, 2.3, glass(), 0, 1.22, 0.25);
+    box(g, W - 0.1, 0.45, 2.3, glass(), 0, 1.22, 0.25, false);
     box(g, 0.4, 0.2, 0.05, NIGHT_LIGHTS.head, -0.6, 0.8, -L / 2, false);
     box(g, 0.4, 0.2, 0.05, NIGHT_LIGHTS.head, 0.6, 0.8, -L / 2, false);
     box(g, 0.4, 0.2, 0.05, NIGHT_LIGHTS.tail, -0.6, 0.8, L / 2, false);
@@ -130,6 +130,8 @@ export function makeVehicle(kind) {
     if (taxi) box(g, 0.9, 0.3, 0.4, 0xffffff, 0, 1.8, 0.2);
     wheels(L, W);
   }
+  if (g.userData.lights) for (const light of g.userData.lights) light.userData.keep = true;
+  bakeStatic(g);
   return { group: g, length: L, width: W, name };
 }
 
@@ -162,6 +164,8 @@ export function makePerson(officer = false) {
     box(g, 0.32, 0.1, 0.32, pick([0x2b1d0e, 0x111111, 0x8b5a2b, 0xd9b26f, 0x999999]), 0, 1.72, 0);
     if (Math.random() < 0.5) box(g, 0.4, 0.45, 0.16, pick([0x1b1b1b, 0x2e7d4f, 0x1f4e8c, 0xa51c30]), 0, 0.95, 0.22);
   }
+  bakeStatic(g, { skip: new Set(legs) });
+  for (const leg of legs) bakeStatic(leg);
   let phase = Math.random() * 6;
   return {
     group: g,
@@ -176,10 +180,10 @@ export function makePerson(officer = false) {
 
 export function makeCorn() {
   const g = new THREE.Group();
-  box(g, 0.28, 0.55, 0.28, 0xf3c623, 0, 0.25, 0);
-  box(g, 0.08, 0.45, 0.3, 0x5aa845, -0.17, 0.2, 0);
-  box(g, 0.08, 0.45, 0.3, 0x5aa845, 0.17, 0.2, 0);
-  return g;
+  box(g, 0.28, 0.55, 0.28, 0xf3c623, 0, 0.25, 0, false);
+  box(g, 0.08, 0.45, 0.3, 0x5aa845, -0.17, 0.2, 0, false);
+  box(g, 0.08, 0.45, 0.3, 0x5aa845, 0.17, 0.2, 0, false);
+  return bakeStatic(g);
 }
 
 // Arcade cabinet facing +z (the screen side).
@@ -192,7 +196,7 @@ export function makeArcade() {
   const s = sign('TURKEY CROSSING', 1.1, 0.3, { bg: '#a51c30', fg: '#ffe066', border: null });
   s.position.set(0, 2.08, 0.48);
   g.add(s);
-  return g;
+  return bakeStatic(g);
 }
 
 // A rowing shell with four crimson rowers, facing -z. ~12 m long.
@@ -205,7 +209,7 @@ export function makeShell() {
     box(g, 0.28, 0.28, 0.28, pick(SKIN), 0, 0.8, z);
     box(g, 4.5, 0.06, 0.1, 0xdddddd, 0, 0.35, z + 0.3);
   }
-  return g;
+  return bakeStatic(g);
 }
 
 // Food that people drop when a turkey bites them. Returns { group, kind }.
@@ -227,6 +231,8 @@ export function makeFood(kind) {
     box(g, 0.24, 0.22, 0.55, 0xd9d9d9, 0, 0, 0); box(g, 0.22, 0.2, 0.08, 0xc98a3f, 0, 0.01, -0.3);
   }
   g.scale.setScalar(1.6);
+  bakeStatic(g);
+  g.traverse(o => { if (o.isMesh) o.castShadow = false; });
   return { group: g, kind };
 }
 
